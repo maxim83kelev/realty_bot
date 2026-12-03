@@ -77,6 +77,7 @@ scheduler = AsyncIOScheduler()
 
 # счётчик нулевых проходов по источникам — для алерта о сдохшем парсере
 _zero_since = {}            # источник -> момент начала серии нулей
+_dead_alerted = set()       # по каким парсерам уже крикнули «сдох» — чтобы не долбить каждые 30 мин
 ALERT_AFTER_MIN = 15        # столько минут подряд по нулям = тревога
 
 # Правила извлечения фото по сайтам (regex по HTML страницы).
@@ -275,13 +276,22 @@ async def parse_and_notify(scrapers=None):
         if not listings:
             now = datetime.now()
             started = _zero_since.setdefault(scraper.source_name, now)
-            if (now - started).total_seconds() >= ALERT_AFTER_MIN * 60:
+            if (now - started).total_seconds() >= ALERT_AFTER_MIN * 60 \
+                    and scraper.source_name not in _dead_alerted:
+                _dead_alerted.add(scraper.source_name)      # крикнули один раз за эпизод
                 await notify_admin(
                     f"parser_dead_{scraper.source_name}",
                     f"🧟 Парсер {scraper.source_name} отдаёт 0 объявлений уже "
                     f"больше {ALERT_AFTER_MIN} мин подряд — похоже, сломался."
                 )
             continue
+        # парсер ожил — чистим счётчики и сообщаем, если до этого хоронили
+        if scraper.source_name in _dead_alerted:
+            _dead_alerted.discard(scraper.source_name)
+            await notify_admin(
+                f"parser_back_{scraper.source_name}",
+                f"✅ Парсер {scraper.source_name} снова отдаёт объявления."
+            )
         _zero_since.pop(scraper.source_name, None)
         try:
             matches = await save_and_match(listings)
